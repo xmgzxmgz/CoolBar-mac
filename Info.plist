@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>CoolBar</string>
+  <key>CFBundleDisplayName</key><string>CoolBar · 散热器菜单栏</string>
+  <key>CFBundleIdentifier</key><string>com.coolbar.mac</string>
+  <key>CFBundleExecutable</key><string>CoolBar</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>CoolBar 通过蓝牙低功耗连接并控制你的手机/笔记本散热器</string>
+</dict></plist>
