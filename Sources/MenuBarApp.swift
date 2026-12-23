@@ -7,6 +7,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
     private let ble = BLESession()
     private var timer: Timer?
     private var busy = false
+    private var actionQueue: [(CoolerAction, String, ((Bool) -> Void)?)] = []
     private var status: CoolerStatus?
     private var activeDevice: DetectedDevice?
     private var detected: [DetectedDevice] = []
@@ -68,7 +69,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
     // MARK: BLE 操作
 
     private func poll() {
-        guard !busy else { return }
+        guard !busy, actionQueue.isEmpty else { return }
         busy = true
         ble.scan { [weak self] found in
             guard let self = self else { return }
@@ -80,6 +81,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
                 self.busy = false
                 self.status = nil
                 self.rebuildMenu()
+                self.drainQueue()
                 return
             }
             self.ble.perform(driverID: drvID, identifier: dev.identifier) { [weak self] s in
@@ -95,36 +97,41 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
                 }
                 self.rebuildMenu()
             }
+            self.drainQueue()
         }
     }
 
-    private func send(_ action: CoolerAction, _ label: String, retry: Int = 3, done: ((Bool) -> Void)? = nil) {
+    /// 动作进入串行队列，绝不被后台轮询抢占或静默丢弃
+    private func send(_ action: CoolerAction, _ label: String, done: ((Bool) -> Void)? = nil) {
+        actionQueue.append((action, label, done))
+        drainQueue()
+    }
+
+    private func drainQueue() {
+        guard !busy, !actionQueue.isEmpty else { return }
         guard let dev = activeDevice, let drvID = dev.driverID else {
+            let queued = actionQueue
+            actionQueue.removeAll()
             notify("CoolBar 未连接", "请先让散热器开机并关闭手机厂商 App")
-            done?(false); return
-        }
-        if busy {
-            if retry > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                    self?.send(action, label, retry: retry - 1, done: done)
-                }
-            } else { done?(false) }
+            queued.forEach { $0.2?(false) }
             return
         }
+        let item = actionQueue.removeFirst()
         busy = true
-        ble.perform(driverID: drvID, action: action, identifier: dev.identifier) { [weak self] s in
+        ble.perform(driverID: drvID, action: item.0, identifier: dev.identifier) { [weak self] s in
             guard let self = self else { return }
             self.busy = false
             if let s = s {
                 self.status = s
-                print("[CoolBar] \(label) -> \(s.menuLine)")
+                print("[CoolBar] \(item.1) -> \(s.menuLine) \(s.detail)")
                 self.rebuildMenu()
-                done?(true)
+                item.2?(true)
             } else {
-                print("[CoolBar] \(label) failed")
-                self.notify("CoolBar 控制失败", "\(label) 未确认，请确认设备未被手机 App 占用")
-                done?(false)
+                print("[CoolBar] \(item.1) failed")
+                self.notify("CoolBar 控制失败", "\(item.1) 未确认，请确认设备未被手机 App 占用")
+                item.2?(false)
             }
+            self.drainQueue()
         }
     }
 
@@ -203,6 +210,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
 
     private func rebuildMenu() {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         item.menu = menu
 
         let dr = activeDevice.flatMap { $0.driverID.flatMap { DriverRegistry.driver(for: $0) } }
@@ -223,7 +231,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         }
         menu.addItem(NSMenuItem.separator())
 
-        add("一键强冷", "1") { [weak self] in self?.apply(.boost, "一键强冷") }
+        add("一键超频最冷（230 档 / 4500 转）", "1") { [weak self] in self?.apply(.boost, "一键超频最冷") }
         add("智能变频 / 标准", "2") { [weak self] in self?.apply(.smart, "智能变频") }
         add("待机 / 暂停制冷", "3") { [weak self] in self?.apply(.standby, "待机") }
 
@@ -301,6 +309,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
     private func add(_ title: String, _ key: String, _ block: @escaping () -> Void) {
         let mi = NSMenuItem(title: title, action: nil, keyEquivalent: key)
         mi.target = self
+        mi.isEnabled = true
         mi.representedObject = Wrapper(block)
         mi.action = #selector(invoke(_:))
         item.menu?.addItem(mi)

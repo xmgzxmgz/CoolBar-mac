@@ -46,15 +46,16 @@ final class FlydigiB8XDriver: CoolerDriver {
         case .boost, .smart, .standby, .fanPercent:
             let raw = current?.rawFrame ?? Data(repeating: 0, count: 20)
             let reserved = raw.count >= 7 ? raw[6] : 0
-            let coldBase = raw.count == 20 ? raw[3] : 92
+            // 0x20 帧的 cold 必须同时写入 d[2] 与基准位 d[6]，否则固件忽略制冷档调整
             let mode: UInt8
             let wind: Int
+            let cold: UInt8
             switch action {
-            case .boost: mode = 1; wind = 4500
-            case .fanPercent(let p): mode = 0; wind = 4000 + (max(0, min(100, p)) / 20) * 100
-            default: mode = 0; wind = 4000
+            case .boost: mode = 1; wind = 4500; cold = 230   // 超频最冷档 + 最大风速
+            case .fanPercent(let p): mode = 0; wind = 4000 + (max(0, min(100, p)) / 20) * 100; cold = 92
+            default: mode = 0; wind = 4000; cold = 92
             }
-            return [[0x20, mode, coldBase, UInt8(wind / 100), UInt8(wind % 100), reserved, 92, 40, 0]]
+            return [[0x20, mode, cold, UInt8(wind / 100), UInt8(wind % 100), reserved, cold, 40, 0]]
         case .cooling:
             return [] // B8X 无软件主电源/暂停制冷 opcode
         }
