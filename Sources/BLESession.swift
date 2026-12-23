@@ -1,6 +1,9 @@
 import Foundation
 import CoreBluetooth
 
+private let bleStart = Date()
+private func bleLog(_ s: String) { print(String(format: "[%.2f] %@", Date().timeIntervalSince(bleStart), s)) }
+
 /// 通用 BLE 短事务引擎：扫描 → 连接 → 订阅 → 查询/控制 → 断开。
 /// 所有状态在 bleQueue 上串行访问，不使用阻塞信号量，避免 CoreBluetooth 回调死锁。
 final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
@@ -15,6 +18,9 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var scanCompletion: (([DetectedDevice]) -> Void)?
     private var timeoutItem: DispatchWorkItem?
     private var stageItem: DispatchWorkItem?
+    private var idleItem: DispatchWorkItem?
+    var keepAlive = false
+    private var connectedOK = false
     private var running = false
     private var lastStatus: CoolerStatus?
     private var devices: [UUID: DetectedDevice] = [:]
@@ -24,6 +30,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var queryIndex = 0
     private var queries: [(CBUUID, [UInt8])] = []
     private var commandRetry = 0
+    private var waitingInitialStatus = false
 
     override init() {
         super.init()
@@ -31,6 +38,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     }
 
     var poweredOn: Bool { cm.state == .poweredOn }
+    var scanDuration: TimeInterval = 1.2
 
     // MARK: 公开接口
 
@@ -45,7 +53,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             scanCompletion = completion
             let item = DispatchWorkItem { [weak self] in self?.finishScan() }
             timeoutItem = item
-            bleQueue.asyncAfter(deadline: .now() + 2.5, execute: item)
+            bleQueue.asyncAfter(deadline: .now() + scanDuration, execute: item)
             cm.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         }
     }
@@ -57,6 +65,8 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
+            bleLog("PERFORM_START \(driverType.id) reuse=\(keepAlive && connectedOK && per?.state == .connected)")
+            idleItem?.cancel(); idleItem = nil
             running = true
             self.driverID = driverType.id
             self.driver = driverType.init()
@@ -64,18 +74,25 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             self.completion = completion
             self.targetIdentifier = identifier
             self.lastStatus = nil
-            self.chars.removeAll()
-            self.subscribed = 0
             self.queryIndex = 0
             self.commandRetry = 0
+            self.waitingInitialStatus = false
             self.queries = self.driver!.queryTargets()
             let item = DispatchWorkItem { [weak self] in
                 print("[CoolBar] transaction timeout (\(driverID))")
                 self?.finish(nil)
             }
             timeoutItem = item
-            bleQueue.asyncAfter(deadline: .now() + 16, execute: item)
-            cm.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+            bleQueue.asyncAfter(deadline: .now() + 9, execute: item)
+
+            if keepAlive, connectedOK, let p = per, p.state == .connected {
+                startQueries()
+            } else {
+                connectedOK = false
+                self.chars.removeAll()
+                self.subscribed = 0
+                cm.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+            }
         }
     }
 
@@ -84,6 +101,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private func stopBLE() {
         stageItem?.cancel(); stageItem = nil
         timeoutItem?.cancel(); timeoutItem = nil
+        idleItem?.cancel(); idleItem = nil
         cm.stopScan()
         if let p = per { cm.cancelPeripheralConnection(p) }
         per = nil
@@ -92,6 +110,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         driverID = nil
         action = nil
         targetIdentifier = nil
+        connectedOK = false
         running = false
     }
 
@@ -104,9 +123,26 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     }
 
     private func finish(_ status: CoolerStatus?) {
+        bleLog("FINISH status=\(status?.menuLine ?? "nil")")
         let cb = completion
         completion = nil
-        stopBLE()
+        stageItem?.cancel(); stageItem = nil
+        timeoutItem?.cancel(); timeoutItem = nil
+        if keepAlive, status != nil, let p = per, p.state == .connected {
+            // 保活短连接：空闲 12 秒后主动断开，给手机 App 让出窗口
+            connectedOK = true
+            action = nil
+            running = false
+            idleItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                bleLog("IDLE_DISCONNECT")
+                self?.stopBLE()
+            }
+            idleItem = item
+            bleQueue.asyncAfter(deadline: .now() + 12, execute: item)
+        } else {
+            stopBLE()
+        }
         DispatchQueue.main.async { cb?(status) }
     }
 
@@ -163,10 +199,16 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             let cmd = queries[queryIndex]
             queryIndex += 1
             write(cmd)
-            after(0.35) { [weak self] in self?.sendNextQuery() }
+            after(0.2) { [weak self] in self?.sendNextQuery() }
         } else {
-            // 留 0.6s 收集状态通知，再执行动作
-            after(0.6) { [weak self] in self?.runAction() }
+            // 等待设备推送首帧完整状态（最多 2.2s），收到即进入动作阶段
+            if lastStatus != nil { runAction(); return }
+            waitingInitialStatus = true
+            after(2.2) { [weak self] in
+                guard let self = self, self.waitingInitialStatus else { return }
+                self.waitingInitialStatus = false
+                self.runAction()
+            }
         }
     }
 
@@ -180,7 +222,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             return
         }
         // 等待回包确认，最多重试 1 次
-        after(1.0) { [weak self] in
+        after(0.6) { [weak self] in
             guard let self = self, let d = self.driver, let status = self.lastStatus else { return }
             let ok = self.isConfirmed(act, status: status, driver: d)
             if ok || self.commandRetry >= 1 {
@@ -188,7 +230,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             } else {
                 self.commandRetry += 1
                 for c in d.commandTargets(for: act, current: status) { self.write(c) }
-                self.after(1.0) { [weak self] in self?.finish(self?.lastStatus) }
+                self.after(0.6) { [weak self] in self?.finish(self?.lastStatus) }
             }
         }
     }
@@ -223,7 +265,7 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         }
         guard running, scanCompletion == nil, let did = driverID, matched?.id == did else { return }
         if let tid = targetIdentifier, tid != p.identifier { return }
-        print("[CoolBar] connecting \(name) via \(did) rssi=\(r)")
+        bleLog("CONNECTING \(name) rssi=\(r)")
         central.stopScan()
         self.per = p
         p.delegate = self
@@ -282,5 +324,11 @@ final class BLESession: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         guard let d = driver, let data = c.value, let s = d.parseStatus(data, from: c.uuid) else { return }
         merge(s)
+        if waitingInitialStatus {
+            waitingInitialStatus = false
+            bleLog("INITIAL_STATUS received")
+            stageItem?.cancel()
+            runAction()
+        }
     }
 }

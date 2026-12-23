@@ -5,7 +5,13 @@ import UserNotifications
 final class MenuBarApp: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
     private let ble = BLESession()
+    private let mac = MacSystemMonitor()
     private var timer: Timer?
+    private var macTimer: Timer?
+    private var macSnapshot: MacSnapshot?
+    private var macFanProfile = "auto"
+    private var lastCurveWrite = Date.distantPast
+    private var lastPollStart = Date.distantPast
     private var busy = false
     private var actionQueue: [(CoolerAction, String, ((Bool) -> Void)?)] = []
     private var status: CoolerStatus?
@@ -25,9 +31,14 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         get { prefs.object(forKey: "stopTemp") as? Double ?? 2.0 }
         set { prefs.set(newValue, forKey: "stopTemp") }
     }
+    private var refreshInterval: Double {
+        get { prefs.object(forKey: "refreshInterval") as? Double ?? 2.0 }
+        set { prefs.set(newValue, forKey: "refreshInterval") }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setvbuf(stdout, nil, _IONBF, 0)
+        ble.keepAlive = true
         NSApp.setActivationPolicy(.accessory)
         if Bundle.main.bundleURL.pathExtension == "app" {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -53,8 +64,109 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
             }
             return
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.poll() }
+        restartTimers()
         poll()
+        sampleMac()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if macFanProfile != "auto", MacSystemMonitor.helperInstalled {
+            _ = MacSystemMonitor.runHelper(["auto", "0"])
+        }
+    }
+
+    private func restartTimers() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
+            guard let self = self, !self.busy, self.actionQueue.isEmpty else { return }
+            self.lastPollStart = Date()
+            self.poll()
+        }
+        macTimer?.invalidate()
+        macTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.sampleMac() }
+        ble.scanDuration = min(max(0.5, refreshInterval * 0.4), 1.2)
+    }
+
+    private func sampleMac() {
+        let snap = mac.snapshot()
+        macSnapshot = snap
+        if macFanProfile != "auto", macFanProfile != "max", !macFanProfile.hasPrefix("fixed"),
+           Date().timeIntervalSince(lastCurveWrite) >= 5,
+           let fan = snap.fans.first, MacSystemMonitor.helperInstalled {
+            let rpm = MacSystemMonitor.curveRPM(temp: snap.cpuMax, limits: fan.limits, profile: macFanProfile)
+            _ = MacSystemMonitor.runHelper(["set", "0", String(Int(rpm.rounded()))])
+            lastCurveWrite = Date()
+        }
+        rebuildMenu()
+    }
+
+    private func setMacFan(_ profile: String) {
+        guard let snap = macSnapshot, let fan = snap.fans.first else { return }
+        if profile == "auto" {
+            macFanProfile = "auto"
+            _ = MacSystemMonitor.runHelper(["auto", "0"])
+            rebuildMenu()
+            return
+        }
+        guard MacSystemMonitor.helperInstalled else {
+            notify("Mac 风扇控制未启用", "请先点击「启用 Mac 风扇控制」并输入管理员密码")
+            return
+        }
+        macFanProfile = profile
+        var rpm: Double
+        if profile.hasPrefix("fixed") {
+            let pct = Double(profile.dropFirst(5)) ?? 60
+            rpm = fan.limits.minRpm + (fan.limits.normalizedMax - fan.limits.minRpm) * pct / 100
+        } else {
+            rpm = MacSystemMonitor.curveRPM(temp: snap.cpuMax, limits: fan.limits, profile: profile)
+        }
+        let (ok, out) = MacSystemMonitor.runHelper(["set", "0", String(Int(rpm.rounded()))])
+        lastCurveWrite = Date()
+        if !ok { notify("Mac 风扇控制失败", out) }
+        rebuildMenu()
+    }
+
+    private func installMacHelper() {
+        let res = Bundle.main.resourcePath ?? ""
+        let script = res + "/install-helper.sh"
+        let helper = res + "/coolbar-helper"
+        guard FileManager.default.isExecutableFile(atPath: script),
+              FileManager.default.isExecutableFile(atPath: helper) else {
+            notify("缺少控制服务文件", "请重新运行 ./build.sh 构建完整包")
+            return
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [script, helper]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        do { try p.run(); p.waitUntilExit() }
+        catch { notify("安装失败", error.localizedDescription); return }
+        let msg = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if p.terminationStatus == 0 && MacSystemMonitor.helperInstalled {
+            notify("Mac 风扇控制已启用", "现在可切换自动 / 静音 / 均衡 / 性能 / 固定转速")
+        } else {
+            notify("未安装控制服务", msg.isEmpty ? "已取消管理员授权" : msg)
+        }
+        rebuildMenu()
+    }
+
+    private func openTutorial() {
+        let alert = NSAlert()
+        alert.messageText = "添加新设备 / 抓包教程"
+        alert.informativeText = """
+        1. 散热器通电开机并关闭手机厂商 App；在「设备」子菜单记下广播名与 Service UUID。
+        2. 抓包：Android 开启「开发者选项 → 蓝牙 HCI 信息收集日志」→ 操作厂商 App 各功能 → adb pull /sdcard/Android/data/bt_hci_snoop.log → Wireshark 过滤 btatt；或 macOS 用 nRF Connect 订阅 notify 记录读写帧。
+        3. 记录查询帧、状态帧、控制帧与校验方式（参考 Sources/Drivers/FlydigiB8X.swift）。
+        4. 在 Sources/Drivers/ 实现 CoolerDriver 并注册进 DriverRegistry.all，执行 ./build.sh 自测。
+        5. 提 PR 附机型、UUID、抓包与实机验证记录。
+
+        ⚠️ 只发已抓包验证的帧，不要试探未知 opcode（飞智 BS 系列 0xDF 会擦除固件）。
+        """
+        alert.addButton(withTitle: "打开 GitHub 完整教程")
+        alert.addButton(withTitle: "关闭")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.open(URL(string: "https://github.com/xmgzxmgz/CoolBar-mac#%E6%8E%A5%E5%85%A5%E6%96%B0%E8%AE%BE%E5%A4%87")!)
+        }
     }
 
     // MARK: 通知
@@ -214,8 +326,10 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         item.menu = menu
 
         let dr = activeDevice.flatMap { $0.driverID.flatMap { DriverRegistry.driver(for: $0) } }
-        item.button?.title = status?.barTitle ?? "❄ --"
-        item.button?.toolTip = "CoolBar · \(dr?.displayName ?? "未发现散热器")"
+        let coolerPart = status?.barTitle ?? "❄ --"
+        let macPart = macSnapshot?.cpuMax.map { String(format: "%.0f°", $0) } ?? "--"
+        item.button?.title = "\(coolerPart) | \(macPart)"
+        item.button?.toolTip = "CoolBar · 外置：\(dr?.displayName ?? "无") · \(macSnapshot?.summaryLine ?? "Mac 传感器读取中")"
 
         if activeDevice != nil, let dr = dr {
             menu.addItem(withTitle: "\(dr.displayName)  [\(dr.status.rawValue)]", action: nil, keyEquivalent: "")
@@ -298,6 +412,77 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         timerItem.submenu = timerSub
         menu.addItem(timerItem)
 
+        // MARK: Mac 本机（参考 TG Pro：风扇模式/曲线 + 各元件温度）
+        menu.addItem(NSMenuItem.separator())
+        if let ms = macSnapshot {
+            menu.addItem(withTitle: "Mac 本机 · \(ms.summaryLine)", action: nil, keyEquivalent: "")
+            let fanNames = ms.fans.isEmpty ? "无风扇" : ms.fans.map { "风扇\($0.index) \(Int($0.actualRpm)) RPM [\(Int($0.minRpm))-\(Int($0.maxRpm))] \($0.isManual ? "手动" : "自动")" }.joined(separator: " / ")
+            menu.addItem(withTitle: fanNames, action: nil, keyEquivalent: "")
+        } else {
+            menu.addItem(withTitle: "Mac 本机 · 读取传感器中…", action: nil, keyEquivalent: "")
+        }
+
+        let fanProfileSub = NSMenu(title: "Mac 风扇模式")
+        let profiles: [(String, String)] = [
+            ("auto", "系统自动"), ("quiet", "静音曲线（65°C 起）"),
+            ("balanced", "均衡曲线（55°C 起）"), ("performance", "性能曲线（45°C 起）"),
+            ("max", "全速制冷"), ("fixed40", "固定 40%"), ("fixed60", "固定 60%"),
+            ("fixed80", "固定 80%"), ("fixed100", "固定 100%")
+        ]
+        for (id, title) in profiles {
+            let mi = NSMenuItem(title: title, action: #selector(setMacProfile(_:)), keyEquivalent: "")
+            mi.target = self; mi.representedObject = id
+            mi.state = macFanProfile == id ? .on : .off
+            fanProfileSub.addItem(mi)
+        }
+        let fanProfileItem = NSMenuItem(title: "Mac 风扇控制（当前：\(profiles.first { $0.0 == macFanProfile }?.1 ?? "系统自动")）", action: nil, keyEquivalent: "")
+        fanProfileItem.submenu = fanProfileSub
+        menu.addItem(fanProfileItem)
+
+        if let ms = macSnapshot {
+            let tempSub = NSMenu(title: "Mac 元件温度")
+            let fmt: (Double?) -> String = { $0.map { String(format: "%.1f°C", $0) } ?? "--" }
+            let rows: [(String, Double?)] = [
+                ("CPU 均温 / 最高", ms.cpu), ("CPU 最高探头", ms.cpuMax),
+                ("GPU", ms.gpu), ("内存", ms.memory), ("SSD", ms.ssd),
+                ("电池", ms.battery), ("环境", ms.ambient)
+            ]
+            for (label, val) in rows {
+                tempSub.addItem(withTitle: "\(label)：\(fmt(val))", action: nil, keyEquivalent: "")
+            }
+            let others = ms.sensors.filter { $0.category == "other" }
+            if !others.isEmpty {
+                let top = others.sorted { $0.celsius > $1.celsius }.prefix(6)
+                tempSub.addItem(NSMenuItem.separator())
+                tempSub.addItem(withTitle: "其它探头（\(others.count) 个，按温度前 6）", action: nil, keyEquivalent: "")
+                for o in top {
+                    tempSub.addItem(withTitle: "  \(o.key)：\(String(format: "%.1f°C", o.celsius))", action: nil, keyEquivalent: "")
+                }
+            }
+            let tempItem = NSMenuItem(title: "Mac 元件温度（\(ms.sensors.count) 个探头）", action: nil, keyEquivalent: "")
+            tempItem.submenu = tempSub
+            menu.addItem(tempItem)
+        }
+
+        if MacSystemMonitor.helperInstalled {
+            add("Mac 风扇控制服务：已启用", "") { [weak self] in self?.notify("控制服务就绪", "SMC 写入需管理员权限，已安装 setuid root helper；退出应用会自动恢复系统自动") }
+        } else {
+            add("启用 Mac 风扇控制（需管理员密码）", "") { [weak self] in self?.installMacHelper() }
+        }
+
+        let refreshSub = NSMenu(title: "刷新频率")
+        for sec in [1.0, 2.0, 3.0, 5.0] {
+            let mi = NSMenuItem(title: String(format: "%.0f 秒", sec), action: #selector(setRefresh(_:)), keyEquivalent: "")
+            mi.target = self; mi.representedObject = sec
+            mi.state = abs(refreshInterval - sec) < 0.01 ? .on : .off
+            refreshSub.addItem(mi)
+        }
+        let refreshItem = NSMenuItem(title: "刷新频率（当前 \(String(format: "%.0f", refreshInterval)) 秒）", action: nil, keyEquivalent: "")
+        refreshItem.submenu = refreshSub
+        menu.addItem(refreshItem)
+
+        add("添加新设备 / 抓包教程", "") { [weak self] in self?.openTutorial() }
+
         menu.addItem(NSMenuItem.separator())
         let login = NSMenuItem(title: "开机自启", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self; login.state = isLaunchAtLogin() ? .on : .off
@@ -328,6 +513,16 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
             notify("CoolBar 定时已设", "\(m) 分钟后自动停止制冷")
         } else { stopDeadline = nil }
         rebuildMenu()
+    }
+    @objc private func setMacProfile(_ s: NSMenuItem) {
+        if let id = s.representedObject as? String { setMacFan(id) }
+    }
+    @objc private func setRefresh(_ s: NSMenuItem) {
+        if let sec = s.representedObject as? Double {
+            refreshInterval = sec
+            restartTimers()
+            rebuildMenu()
+        }
     }
     @objc private func selectDevice(_ s: NSMenuItem) {
         lockedIdentifier = s.representedObject as? UUID

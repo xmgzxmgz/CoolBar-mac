@@ -51,10 +51,36 @@ open CoolBar.app
 - 飞智 B8X 的 `0x20` 帧需将制冷档同时写入 `d[2]` 与基准位 `d[6]` 才生效（92 为基础档；>175 属超频档，一键超频最冷使用 230 + 4500 RPM，并保留防冷凝自动停机保护）。
 - 默认开启防冷凝保护，降低过冷结露风险。属非官方逆向项目，使用风险自负。
 
-## 接入新设备
+## Mac 本机监控与风扇控制（参考 TG Pro）
 
-1. **抓包**：iOS/macOS 用 CoreBluetooth 订阅所有 notify 特征并记录写帧；Android 可用 `nRF Connect` 或 HCI snoop log。记录广播名、Service UUID、Write/Notify UUID、查询帧、状态帧格式、控制帧与校验和。
-2. **实现驱动**：在 `Sources/Drivers/` 新建文件，实现 `CoolerDriver` 协议（`Core.swift`）：
+- 通过 AppleSMC 读取 **210+ 个温度传感器**（CPU P/E 簇、GPU、内存、SSD、电池、环境等）与全部内置风扇的实际转速、目标转速、硬件区间。
+- 风扇控制模式：**系统自动 / 静音曲线 / 均衡曲线 / 性能曲线 / 全速 / 固定 40–100%**。曲线按 CPU 最高温实时映射，写入前钳制到 `F*Mn–F*Mx` 并套用高温安全下限。
+- 首次调速需点菜单栏「启用 Mac 风扇控制」并输入一次管理员密码，安装 setuid root 辅助程序 `/Library/PrivilegedHelperTools/com.coolbar.helper`；**退出 CoolBar 时自动归还系统控制**。仅 Apple Silicon 带风扇机型可用，无风扇 MacBook Air 仅监控。
+- SMC 核心代码来自 [lovexiaov/funfan](https://github.com/lovexiaov/funfan)（MIT），已保留其版权声明。SMC 为未公开接口，修改转速风险自负。
+
+## 接入新设备：完整教程
+
+> 未内置的品牌/型号不会自动工作。协议是私有的，需要一次抓包来逆向。按下面 5 步做，通常 30–60 分钟可接入一个新型号。
+
+### 第 1 步：确认广播信息
+让散热器通电开机，关闭手机厂商 App，在 CoolBar 菜单「设备」里查看它是否出现在列表中，记下**广播名**、**RSSI** 与 **Service UUID**。若列表为空，先确认蓝牙已授权、设备已进入广播状态。
+
+### 第 2 步：抓包（二选一）
+- **Android（推荐，最简单）**：开启「开发者选项 → 启用蓝牙 HCI 信息收集日志」→ 打开厂商 App → 依次操作开关、模式、风速、灯光、定时 → 关闭 App → 执行 `adb pull /sdcard/Android/data/bt_hci_snoop.log` → 用 Wireshark 打开，过滤 `bthci_acl` 与 `btatt`，找对 `FFE1`/`F532` 等特征值的 `Write Command` 与 `Handle Value Notification`。
+- **macOS（无需手机）**：用 `nRF Connect` 或写一段 CoreBluetooth 脚本，连接设备后订阅所有 notify 特征，记录厂商 App 操作时收发的十六进制帧。可先复用仓库里的 `Sources/Drivers/FlydigiB8X.swift` 作为扫描/读写模板。
+
+需要记录的最小信息：
+| 项目 | 示例（飞智 B8X） |
+|---|---|
+| 广播名 / Service | `Flydigi B8X` / `FFE0` |
+| Write / Notify | `FFE1` / `FFE4` |
+| 状态查询帧 | `13` |
+| 状态帧 | `13 00 10 5c 2d 00 06 0c 01 24 5c bb 28 00 ff 0b 00 03 00 00`（20 字节） |
+| 控制帧 | `20 <mode> <cold> <windHi> <windLo> <reserved> <cold> 28 00`、`10 <ff/00>` |
+| 校验 | 无（黑鲨 A5 帧为前 n-1 字节和 & 0xFF；飞智 BS 为 `cmd+len+sum(payload)`） |
+
+### 第 3 步：实现驱动
+在 `Sources/Drivers/` 新建 `YourBrand.swift`，实现 `Core.swift` 中的 `CoolerDriver`：
 
 ```swift
 final class MyCoolerDriver: CoolerDriver {
@@ -62,21 +88,43 @@ final class MyCoolerDriver: CoolerDriver {
     static let displayName = "品牌 型号"
     static let status: DriverStatus = .verified
     static let models = "型号列表"
-    static func matches(name: String, serviceUUIDs: [String], manufacturerData: Data?) -> Bool { ... }
+    static func matches(name: String, serviceUUIDs: [String], manufacturerData: Data?) -> Bool {
+        name.lowercased().contains("mycooler")
+    }
 
-    let notifyUUIDs: [CBUUID] = [...]
-    let writeUUID: CBUUID = ...
-    func queryCommands() -> [[UInt8]] { ... }
-    func parseStatus(_ data: Data, from uuid: CBUUID) -> CoolerStatus? { ... }
-    func commands(for action: CoolerAction, current: CoolerStatus?) -> [[UInt8]] { ... }
+    let notifyUUIDs: [CBUUID] = [CBUUID(string: "FFE4")]
+    let writeUUID = CBUUID(string: "FFE1")
+
+    func queryCommands() -> [[UInt8]] { [[0x13]] }
+    func parseStatus(_ data: Data, from uuid: CBUUID) -> CoolerStatus? {
+        let b = [UInt8](data)
+        guard b.count == 20, b[0] == 0x13 else { return nil }
+        return CoolerStatus(cold: Double(Int(Int8(bitPattern: b[7]))),
+                            hot: Int(Int8(bitPattern: b[9])),
+                            rpm: Int(b[12]) * 100 + Int(b[13]),
+                            light: b[14] == 255)
+    }
+    func commands(for action: CoolerAction, current: CoolerStatus?) -> [[UInt8]] {
+        switch action {
+        case .light(let on): return [[0x10, on ? 255 : 0]]
+        case .boost: return [[0x20, 1, 230, 45, 0, 0, 230, 40, 0]]
+        default: return []
+        }
+    }
 }
 ```
 
-3. 在 `Core.swift` 的 `DriverRegistry.all` 注册，跑 `./build.sh`，提 PR 并附抓包记录。
+多写特征设备（如红魔的 1011/1012/1013）可覆写 `commandTargets(for:)` 返回 `[(CBUUID, [UInt8])]`。
+
+### 第 4 步：注册并自测
+在 `Core.swift` 的 `DriverRegistry.all` 追加 `MyCoolerDriver.self`，运行 `./build.sh`，打开 `CoolBar.app`，确认「设备」识别为你的驱动、状态读数正确、控制命令有回包。**先只发已抓包验证的帧，不要试探未知 opcode**（飞智 BS 系列 `0xDF` 会擦除固件）。
+
+### 第 5 步：提 PR
+附上：广播名与 UUID、抓包日志/帧说明、实机验证的机型与系统版本、状态截图。未实机验证的驱动请标注 `.protocolOnly`。
 
 ## 致谢
 
-本项目协议实现基于以上社区逆向成果，以及 [TIANLI0/THRM](https://github.com/TIANLI0/THRM)、[pgs666/B6-Studio](https://github.com/pgs666/B6-Studio)、[joonhoekim/flydigi-b9x-linux](https://github.com/joonhoekim/flydigi-b9x-linux) 等开源项目。与飞智、黑鲨、红魔等厂商无关。
+本项目外置散热器协议基于以上社区逆向成果，以及 [TIANLI0/THRM](https://github.com/TIANLI0/THRM)、[pgs666/B6-Studio](https://github.com/pgs666/B6-Studio)、[joonhoekim/flydigi-b9x-linux](https://github.com/joonhoekim/flydigi-b9x-linux) 等开源项目；Mac 本机 SMC 核心来自 [lovexiaov/funfan](https://github.com/lovexiaov/funfan)（MIT）。与飞智、黑鲨、红魔、Apple 等厂商无关。
 
 ## License
 
