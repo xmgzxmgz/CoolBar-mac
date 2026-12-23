@@ -15,6 +15,7 @@ swiftc -swift-version 5 -O -framework IOKit \
   -o "$APP/Contents/Resources/coolbar-helper"
 
 cp scripts/install-helper.sh "$APP/Contents/Resources/"
+cp Assets/AppIcon.icns "$APP/Contents/Resources/"
 cp Info.plist "$APP/Contents/Info.plist"
 codesign --force --deep --sign - "$APP" 2>/dev/null || true
 echo "Built $(pwd)/$APP"

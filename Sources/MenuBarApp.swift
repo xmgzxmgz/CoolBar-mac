@@ -9,6 +9,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var macTimer: Timer?
     private var macSnapshot: MacSnapshot?
+    private var powerInfo = PowerInfo()
     private var macFanProfile = "auto"
     private var lastCurveWrite = Date.distantPast
     private var lastPollStart = Date.distantPast
@@ -90,6 +91,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
     private func sampleMac() {
         let snap = mac.snapshot()
         macSnapshot = snap
+        powerInfo = PowerMonitor.read()
         if macFanProfile != "auto", macFanProfile != "max", !macFanProfile.hasPrefix("fixed"),
            Date().timeIntervalSince(lastCurveWrite) >= 5,
            let fan = snap.fans.first, MacSystemMonitor.helperInstalled {
@@ -345,7 +347,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
         }
         menu.addItem(NSMenuItem.separator())
 
-        add("一键超频最冷（230 档 / 4500 转）", "1") { [weak self] in self?.apply(.boost, "一键超频最冷") }
+        add("一键超频最冷（官方 175 档 / 5700 RPM）", "1") { [weak self] in self?.apply(.boost, "一键超频最冷") }
         add("智能变频 / 标准", "2") { [weak self] in self?.apply(.smart, "智能变频") }
         add("待机 / 暂停制冷", "3") { [weak self] in self?.apply(.standby, "待机") }
 
@@ -463,6 +465,19 @@ final class MenuBarApp: NSObject, NSApplicationDelegate {
             tempItem.submenu = tempSub
             menu.addItem(tempItem)
         }
+
+        let powerSub = NSMenu(title: "充电器 / 供电功率")
+        powerSub.addItem(withTitle: powerInfo.adapterLine, action: nil, keyEquivalent: "")
+        powerSub.addItem(withTitle: powerInfo.supplyVerdict, action: nil, keyEquivalent: "")
+        if !powerInfo.portOutputs.isEmpty {
+            powerSub.addItem(NSMenuItem.separator())
+            for p in powerInfo.portOutputs {
+                powerSub.addItem(NSMenuItem(title: String(format: "USB-C 端口 %d 输出：%.1fW（%d mV / %d mA）", p.index, p.watts, p.volts, p.mA), action: nil, keyEquivalent: ""))
+            }
+        }
+        let powerItem = NSMenuItem(title: "充电器 / 供电功率\(powerInfo.adapterWatts.map { "（\($0)W）" } ?? "")", action: nil, keyEquivalent: "")
+        powerItem.submenu = powerSub
+        menu.addItem(powerItem)
 
         if MacSystemMonitor.helperInstalled {
             add("Mac 风扇控制服务：已启用", "") { [weak self] in self?.notify("控制服务就绪", "SMC 写入需管理员权限，已安装 setuid root helper；退出应用会自动恢复系统自动") }

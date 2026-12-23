@@ -6,6 +6,7 @@
   <key>CFBundleIdentifier</key><string>com.coolbar.mac</string>
   <key>CFBundleExecutable</key><string>CoolBar</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>LSUIElement</key><true/>
   <key>NSBluetoothAlwaysUsageDescription</key><string>CoolBar 通过蓝牙低功耗连接并控制你的手机/笔记本散热器</string>

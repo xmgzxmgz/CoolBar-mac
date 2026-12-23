@@ -51,8 +51,8 @@ final class FlydigiB8XDriver: CoolerDriver {
             let wind: Int
             let cold: UInt8
             switch action {
-            case .boost: mode = 1; wind = 4500; cold = 230   // 超频最冷档 + 最大风速
-            case .fanPercent(let p): mode = 0; wind = 4000 + (max(0, min(100, p)) / 20) * 100; cold = 92
+            case .boost: mode = 1; wind = 5700; cold = 175   // 官方「超频模式」实测参数
+            case .fanPercent(let p): mode = 0; wind = 4000 + Int((Double(max(0, min(100, p))) / 100.0 * 17.0).rounded()) * 100; cold = 92
             default: mode = 0; wind = 4000; cold = 92
             }
             return [[0x20, mode, cold, UInt8(wind / 100), UInt8(wind % 100), reserved, cold, 40, 0]]
