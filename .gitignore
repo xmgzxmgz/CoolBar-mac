@@ -1,4 +1,5 @@
 CoolBar.app/
-CoolBar
+dist/
+/CoolBar
 *.swp
 .DS_Store

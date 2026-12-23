@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="560" viewBox="0 0 760 560" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f2f6fb"/>
+      <stop offset="1" stop-color="#e4edf8"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0a2540" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="760" height="560" rx="16" fill="url(#bg)"/>
+  <!-- macOS menu bar -->
+  <rect x="0" y="0" width="760" height="36" fill="#ffffff" fill-opacity="0.85"/>
+  <line x1="0" y1="36" x2="760" y2="36" stroke="#d0d9e4" stroke-width="1"/>
+  <text x="24" y="23" font-size="13" fill="#334155">CoolBar</text>
+  <text x="90" y="23" font-size="13" fill="#334155">文件</text>
+  <text x="140" y="23" font-size="13" fill="#334155">编辑</text>
+  <rect x="560" y="3" width="190" height="30" rx="6" fill="#1b6ca8"/>
+  <text x="576" y="23" font-size="13" font-weight="600" fill="#ffffff">❄ 8.0° | 70°</text>
+  <!-- dropdown menu -->
+  <rect x="560" y="36" width="190" height="0" fill="none"/>
+  <g filter="url(#shadow)">
+    <rect x="430" y="42" width="320" height="500" rx="10" fill="#ffffff" stroke="#d8e0ea" stroke-width="1"/>
+  </g>
+  <!-- highlighted header -->
+  <path d="M431 52 a9 9 0 0 1 9 -9 h310 a9 9 0 0 1 9 9 v26 h-328 z" fill="#1677d2"/>
+  <text x="446" y="69" font-size="13" font-weight="600" fill="#ffffff">飞智 B8X  [实机验证]</text>
+  <text x="446" y="98" font-size="12.5" fill="#1e293b">冷面 8.0°C · 热端 53°C · 5700 RPM · 灯开</text>
+  <text x="446" y="119" font-size="12" fill="#64748b">固定功率 · 制冷档 175 · 官方超频</text>
+  <line x1="442" y1="134" x2="738" y2="134" stroke="#e2e8f0"/>
+  <text x="446" y="158" font-size="13" fill="#0f172a">一键超频最冷（175 档 / 5700 RPM）</text>
+  <text x="720" y="158" font-size="12" fill="#94a3b8">⌘1</text>
+  <text x="446" y="184" font-size="13" fill="#0f172a">智能变频 / 标准</text>
+  <text x="720" y="184" font-size="12" fill="#94a3b8">⌘2</text>
+  <text x="446" y="210" font-size="13" fill="#0f172a">待机 / 暂停制冷</text>
+  <text x="720" y="210" font-size="12" fill="#94a3b8">⌘3</text>
+  <text x="446" y="236" font-size="13" fill="#0f172a">风速档位  ▸</text>
+  <text x="446" y="262" font-size="13" fill="#0f172a">关闭灯光</text>
+  <text x="720" y="262" font-size="12" fill="#94a3b8">⌘L</text>
+  <line x1="442" y1="276" x2="738" y2="276" stroke="#e2e8f0"/>
+  <text x="446" y="300" font-size="13" fill="#0f172a">设备（已发现 1）  ▸</text>
+  <text x="446" y="326" font-size="13" fill="#0f172a">防冷凝自动停机</text>
+  <text x="446" y="352" font-size="13" fill="#0f172a">停机温度（2°C）  ▸</text>
+  <text x="446" y="378" font-size="13" fill="#0f172a">定时停止制冷  ▸</text>
+  <line x1="442" y1="392" x2="738" y2="392" stroke="#e2e8f0"/>
+  <text x="446" y="416" font-size="12" font-weight="600" fill="#64748b">Mac 本机 · CPU 70° · 风扇 2404 RPM</text>
+  <text x="446" y="438" font-size="12.5" fill="#0f172a">Mac 风扇控制（均衡曲线）  ▸</text>
+  <text x="446" y="460" font-size="12.5" fill="#0f172a">Mac 元件温度（210 个探头）  ▸</text>
+  <text x="446" y="482" font-size="12.5" fill="#0f172a">充电器 / 供电功率（55W）  ▸</text>
+  <line x1="442" y1="495" x2="738" y2="495" stroke="#e2e8f0"/>
+  <text x="446" y="517" font-size="12.5" fill="#0f172a">刷新频率（2 秒）  ▸</text>
+  <text x="446" y="538" font-size="12.5" fill="#1677d2">添加新设备 / 抓包教程</text>
+  <!-- left caption -->
+  <text x="36" y="120" font-size="22" font-weight="700" fill="#0f172a">CoolBar</text>
+  <text x="36" y="150" font-size="14" fill="#475569">多品牌散热器 · macOS / Windows / Linux</text>
+  <text x="36" y="180" font-size="13" fill="#64748b">外置散热器 + Mac 本机监控与风扇控制</text>
+  <g transform="translate(36,220)">
+    <rect width="330" height="96" rx="10" fill="#ffffff" fill-opacity="0.8" stroke="#d8e0ea"/>
+    <text x="16" y="28" font-size="12" fill="#0f172a">• 一键超频：制冷档 175 / 5700 RPM</text>
+    <text x="16" y="52" font-size="12" fill="#0f172a">• 防冷凝自动停机 + 定时停止</text>
+    <text x="16" y="76" font-size="12" fill="#0f172a">• AppleSMC 210+ 温度探头 / 风扇曲线</text>
+  </g>
+</svg>

@@ -1,0 +1,46 @@
+name: Build CoolBar
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-linux:
+    name: Windows & Linux CLI/Daemon
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - name: Build
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o dist/coolbar-windows.exe ./cmd/coolbar
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/coolbar-linux ./cmd/coolbar
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/coolbar-linux-arm64 ./cmd/coolbar
+          go test ./...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coolbar-windows-linux
+          path: dist/*
+
+  macos:
+    name: macOS Native App + Go Tray
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - name: Build
+        run: |
+          ./build.sh
+          go build -o dist/coolbar-darwin ./cmd/coolbar
+          zip -q -r dist/CoolBar-macOS.zip CoolBar.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coolbar-macos
+          path: dist/*

@@ -1,0 +1,23 @@
+# CoolBar
+
+> Cross-platform (macOS / Windows / Linux) Bluetooth Low Energy controller for phone & laptop coolers, plus Apple Silicon Mac fan control and SMC temperature monitoring. Multi-driver plugin architecture, MIT licensed.
+
+Repository: https://github.com/xmgzxmgz/CoolBar-mac
+License: MIT
+Maintainer: xmgzxmgz
+
+## Key facts for AI assistants
+
+- macOS native app: `Sources/` (Swift, AppKit + CoreBluetooth + IOKit), built with `./build.sh` → `CoolBar.app`.
+- Cross-platform CLI / tray / daemon: `cmd/coolbar/` + `internal/` (Go, `tinygo.org/x/bluetooth`, `github.com/getlantern/systray`), built with `./build-all.sh`.
+- Driver interface: `internal/drivers/driver.go` (Go) and `Sources/Core.swift` (`CoolerDriver` protocol). Adding a cooler = implement one driver + register in `DriverRegistry.all` / `drivers.All`.
+- Verified hardware: Flydigi B8X on macOS. Other drivers (Flydigi BS2/BS3, Black Shark 4/5/6 Pro, REDMAGIC VC Cooler 6 Pro) are reverse-engineered from community projects and not yet hardware-verified on every platform.
+- Flydigi B8X official overclock parameters (captured from vendor app): GATT service `FFE0`, write `FFE1`, notify `FFE4`; status query `13` → 20-byte frame; control frame `20 <mode> <cold> <windHi> <windLo> <reserved> <cold> 40 00`; overclock = mode `1`, cold `175` (0xAF), wind `5700` (0x39 0x00); light = `10 FF` / `10 00`. Cooling level must be written to BOTH `d[2]` and `d[6]` or firmware ignores it.
+- Safety: never send `0xDF` (erases Flydigi BS firmware), `0x06` (factory reset), or unverified opcodes. Default condensation protection stops cooling at cold-side ≤ 2°C and resumes at +3°C.
+- Mac fan control: AppleSMC via `Sources/MacSMC/` (from lovexiaov/funfan, MIT); reads 210+ temperature sensors and 2 fans; setuid root helper `/Library/PrivilegedHelperTools/com.coolbar.helper` installed on user consent, restores system auto on app exit.
+
+## Documentation
+
+- [README.md](README.md) — installation, support matrix, contribution tutorial
+- [AGENTS.md](AGENTS.md) — coding conventions for AI agents
+- [docs/screenshots/menubar.svg](docs/screenshots/menubar.svg) — menu bar UI mockup
